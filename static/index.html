@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PII Redactor</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="lock" aria-hidden="true"></span>PII Redactor</div>
+    <div class="privacy" id="privacy">Runs on this computer. Files never leave it.</div>
+  </header>
+
+  <main>
+    <section id="upload-view">
+      <h1>Remove personal data from a document</h1>
+      <p class="lede">PDF, Word (.docx), text files and images. PDFs keep their layout: only the personal data is blacked out and removed from the file.</p>
+
+      <label id="drop" class="drop" tabindex="0">
+        <input id="file" type="file" accept=".pdf,.docx,.txt,.csv,.md,.log,.png,.jpg,.jpeg,.bmp,.tif,.tiff" hidden>
+        <span class="drop-icon" aria-hidden="true"></span>
+        <strong>Drop a file here</strong>
+        <span>or click to choose one</span>
+        <span class="hint" id="limit-hint"></span>
+      </label>
+
+      <div id="ocr-warning" class="notice warn" hidden>
+        Tesseract OCR is not installed, so scanned PDFs and images can't be processed. Text PDFs, Word and text files still work.
+      </div>
+      <div id="busy" class="busy" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span id="busy-text">Finding personal data…</span>
+      </div>
+      <div id="error" class="notice error" role="alert" hidden></div>
+    </section>
+
+    <section id="result-view" hidden>
+      <div class="result-head">
+        <div>
+          <h2 id="result-title"></h2>
+          <p id="result-summary" class="lede"></p>
+        </div>
+        <div class="actions">
+          <a id="download" class="btn primary" href="#">Download redacted file</a>
+          <button id="delete" class="btn">Delete now</button>
+          <button id="again" class="btn ghost">Redact another file</button>
+        </div>
+      </div>
+
+      <ul id="warnings" class="notice warn" hidden></ul>
+
+      <div class="pager" id="pager" hidden>
+        <button id="prev" class="btn small" aria-label="Previous page">‹ Prev</button>
+        <span id="page-label"></span>
+        <button id="next" class="btn small" aria-label="Next page">Next ›</button>
+      </div>
+
+      <div class="compare">
+        <figure>
+          <figcaption>Original</figcaption>
+          <div class="pane" id="pane-original"></div>
+        </figure>
+        <figure>
+          <figcaption>Redacted</figcaption>
+          <div class="pane" id="pane-redacted"></div>
+        </figure>
+      </div>
+      <p class="hint center">Check the redacted version before sharing it. Automatic detection can miss things.</p>
+    </section>
+  </main>
+</body>
+</html>
