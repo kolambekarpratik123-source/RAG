@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+venv/
+.venv/
+env/
+
+# Never commit real documents: they may contain personal data.
+*.pdf
+*.docx
+*.doc
+*.txt
+!requirements.txt
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+*.bmp
+!docs/*.png
+uploads/
+redacted/
+Redacted files/
+*.zip
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

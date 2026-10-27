@@ -1,0 +1,15 @@
+# All free and local. No API keys.
+presidio-analyzer>=2.2.355
+pymupdf>=1.26,<2.0   # 2.0 has a bug that shifts text after a redaction
+python-docx>=1.1
+opencv-python>=4.8
+pytesseract>=0.3.10
+numpy
+pillow
+lxml
+flask>=3.0
+ttkbootstrap          # only for the desktop app (pii_gui.py)
+pytest
+# Also needed:
+#   python -m spacy download en_core_web_lg
+#   Tesseract OCR (for scans and images): https://github.com/UB-Mannheim/tesseract/wiki
