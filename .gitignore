@@ -29,3 +29,8 @@ Redacted files/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Private RAG: runtime data holds user documents. Only the synthetic samples are committed.
+.env
+data/runtime/
+!data/sample_pdfs/*.pdf
