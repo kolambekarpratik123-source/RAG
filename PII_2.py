@@ -44,6 +44,12 @@ SPACY_MODEL = os.environ.get("PII_SPACY_MODEL", "en_core_web_lg")
 # hard to read. Emails are still caught (EMAIL_ADDRESS). Comma-separated.
 IGNORE_ENTITIES = {e.strip() for e in os.environ.get(
     "PII_IGNORE_ENTITIES", "ORGANIZATION,URL").split(",") if e.strip()}
+# Corrections for names in capitals, Indian addresses, UPI IDs and durations
+# (core/detection_refiner.py). Set PII_REFINE=0 to turn them off.
+REFINE = os.environ.get("PII_REFINE", "1") != "0"
+# Black out pictures, barcodes, QR codes and labelled form values such as
+# "Seat No." or "Mother" (core/visual_redaction.py). PII_VISUAL=0 turns it off.
+VISUAL = os.environ.get("PII_VISUAL", "1") != "0"
 REDACTION_MARK = "[REDACTED]"
 
 
@@ -116,6 +122,10 @@ def find_pii_spans(text):
         return []
     results = get_analyzer().analyze(
         text=text, language="en", score_threshold=SCORE_THRESHOLD)
+    if REFINE:
+        from core.detection_refiner import refine
+        results = refine(text, results, lambda t: get_analyzer().analyze(
+            text=t, language="en", score_threshold=SCORE_THRESHOLD))
     return merge_spans((r.start, r.end) for r in results
                        if r.entity_type not in IGNORE_ENTITIES
                        and not (r.entity_type == "DATE_TIME"
@@ -209,6 +219,12 @@ def _ocr_redaction_boxes(image_bgr):
     warnings = []
     risky = [i for i in uncertain if i not in hit and _RISKY_CHARS.search(data["text"][i])]
     hit.update(risky)
+    if VISUAL:
+        from core.visual_redaction import labelled_word_indexes
+        idx = [i for _, _, i in word_map]
+        words = [(data["text"][i], data["left"][i], data["top"][i],
+                  data["left"][i] + data["width"][i], data["top"][i] + data["height"][i]) for i in idx]
+        hit.update(idx[k] for k in labelled_word_indexes(words))
     skipped = len(uncertain) - len([i for i in uncertain if i in hit])
     if risky:
         warnings.append(f"{len(risky)} unclear word(s) with digits or '@' were blacked out as a precaution.")
@@ -258,7 +274,7 @@ def redact_pdf_file(file_path, output_path):
     if doc.needs_pass:
         raise RuntimeError("This PDF is password-protected. Unlock it first.")
 
-    count, warnings = 0, []
+    count, warnings, visual = 0, [], {}
     for page in doc:
         # 1. Text layer: black out the words that overlap a PII span. Working
         #    from word boxes (not search_for) means PII that wraps across a
@@ -272,6 +288,13 @@ def redact_pdf_file(file_path, output_path):
                 page.add_redact_annot(rect, fill=(0, 0, 0))
                 boxes_on_page.append(rect)
             count += 1
+
+        if VISUAL:
+            for kind, rect in _visual_rects(page, text, word_map):
+                page.add_redact_annot(rect, fill=(0, 0, 0))
+                boxes_on_page.append(rect)
+                visual[kind] = visual.get(kind, 0) + 1
+                count += 1
 
         # 2. Scanned pages and pages with pictures: OCR the rendered page.
         needs_ocr = len(text.strip()) < 20 or bool(page.get_images(full=True))
@@ -312,7 +335,38 @@ def redact_pdf_file(file_path, output_path):
     doc.save(output_path, garbage=4, deflate=True, clean=True)
     doc.close()
     print(f"Redacted PDF saved to {output_path}")
-    return {"redactions": count, "warnings": warnings}
+    return {"redactions": count, "warnings": warnings, "visual": visual}
+
+
+def _visual_rects(page, text, word_map):
+    """[(kind, rect)] for pictures, codes and labelled values on a PDF page."""
+    from core.visual_redaction import find_codes, find_photos, labelled_word_indexes
+    found = []
+    words = [(text[s:e], r.x0, r.y0, r.x1, r.y1) for s, e, r, _ in word_map]
+    for i, kind in labelled_word_indexes(words).items():
+        found.append((kind, pymupdf.Rect(words[i][1:])))
+
+    # Pictures placed on the page. A picture that is the whole page (a scan) or
+    # has text printed over it is searched for photos instead of blacked out.
+    inner = page.rect * page.derotation_matrix
+    for info in page.get_image_info():
+        r = pymupdf.Rect(info["bbox"]) & inner
+        if r.is_empty or r.width < 12 or r.height < 12:
+            continue
+        over = sum(1 for w in words if r.contains(pymupdf.Point((w[1] + w[3]) / 2, (w[2] + w[4]) / 2)))
+        if abs(r) < 0.5 * abs(inner) and over <= 3:
+            found.append(("PICTURE", r))
+
+    pix = page.get_pixmap(dpi=150, alpha=False)
+    img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR if pix.n == 3 else cv2.COLOR_GRAY2BGR)
+    scale = 72.0 / 150
+    for kind, boxes in (("PICTURE", find_photos(img)), ("CODE", find_codes(img))):
+        for x, y, w, h in boxes:
+            r = pymupdf.Rect(x * scale, y * scale, (x + w) * scale, (y + h) * scale) * page.derotation_matrix
+            if not any(k == kind and o.contains(r) for k, o in found):
+                found.append((kind, r))
+    return found
 
 
 def _redact_labelled_value(label, value):
@@ -486,12 +540,26 @@ def redact_docx_file(file_path, output_path):
                   "keywords", "comments", "category", "identifier"):
         setattr(props, field, "")
 
-    if doc.inline_shapes or any("image" in p.content_type for p in doc.part.package.iter_parts()):
+    left, blanked = 0, 0
+    for part in doc.part.package.iter_parts():
+        if not part.content_type.startswith("image/"):
+            continue
+        new = None
+        if VISUAL:
+            from core.visual_redaction import blacken_image_bytes
+            new = blacken_image_bytes(part.blob, os.path.splitext(str(part.partname))[1].lower())
+        if new is None:
+            left += 1
+        else:
+            part._blob = new
+            blanked += 1
+    count += blanked
+    if left:
         warnings.append("This document contains pictures. Text inside pictures is NOT redacted.")
 
     doc.save(output_path)
     print(f"Redacted Word file saved to {output_path}")
-    return {"redactions": count, "warnings": warnings}
+    return {"redactions": count, "warnings": warnings, "visual": {"PICTURE": blanked} if blanked else {}}
 
 
 # ---------------------------------------------------------------------------
@@ -519,13 +587,23 @@ def redact_image_file(file_path, output_path):
     _check_paths(file_path, output_path)
     image = _imread(file_path)
     boxes, warnings = _ocr_redaction_boxes(image)
+    visual = {}
+    if VISUAL:
+        from core.visual_redaction import find_codes, find_photos
+        for kind, extra in (("PICTURE", find_photos(image)), ("CODE", find_codes(image))):
+            if extra:
+                visual[kind] = len(extra)
+                boxes = boxes + extra
+        if "PICTURE" not in visual:
+            warnings.append("No photo was found on this image. Faces that fill the image or have no clear "
+                            "border are not detected, so check it by eye.")
     for x, y, w, h in boxes:
         cv2.rectangle(image, (x, y), (x + w, y + h), (0, 0, 0), -1)
     _imwrite(output_path, image)
     if not boxes:
         warnings.append("No PII found. If the image has text, check that OCR could read it.")
     print(f"Redacted image saved to {output_path}")
-    return {"redactions": len(boxes), "warnings": warnings}
+    return {"redactions": len(boxes), "warnings": warnings, "visual": visual}
 
 
 # ---------------------------------------------------------------------------
